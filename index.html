@@ -366,6 +366,23 @@
         var sunCore = new THREE.Sprite(new THREE.SpriteMaterial({ map: sunTex, transparent: true, opacity: 1, fog: false, depthWrite: false, color: 0xfff6da }));
         sunCore.position.copy(skySunSprite.position); sunCore.scale.set(26, 26, 1);
         scene.add(sunCore);
+        // 明确光晕圈（第8轮）：独立光晕环精灵——径向贴图在 0.62–0.74 半径处有一圈暖金峰值，
+        // 内侧透亮、外侧柔和淡出，边界可辨但不生硬；与核心、主光晕、定向光严格同位共线
+        var haloC = document.createElement('canvas'); haloC.width = 256; haloC.height = 256;
+        var hg2 = haloC.getContext('2d');
+        var hrg = hg2.createRadialGradient(128, 128, 4, 128, 128, 128);
+        hrg.addColorStop(0, 'rgba(255,240,200,0.20)');
+        hrg.addColorStop(0.5, 'rgba(255,214,130,0.10)');
+        hrg.addColorStop(0.66, 'rgba(255,196,96,0.55)');
+        hrg.addColorStop(0.74, 'rgba(255,186,84,0.30)');
+        hrg.addColorStop(0.86, 'rgba(255,176,76,0.08)');
+        hrg.addColorStop(1, 'rgba(255,170,70,0)');
+        hg2.fillStyle = hrg; hg2.fillRect(0, 0, 256, 256);
+        var haloTex = new THREE.CanvasTexture(haloC);
+        if (THREE.SRGBColorSpace) haloTex.colorSpace = THREE.SRGBColorSpace;
+        var sunHalo = new THREE.Sprite(new THREE.SpriteMaterial({ map: haloTex, transparent: true, opacity: 0.95, fog: false, depthWrite: false }));
+        sunHalo.position.copy(skySunSprite.position); sunHalo.scale.set(150, 150, 1);
+        scene.add(sunHalo);
         // 云层片：4 片半透明柔云精灵，分布在不同方位/高度，主循环里绕场缓慢漂移
         var cloudTex = softSpriteTex([[0, 'rgba(255,246,235,0.85)'], [0.55, 'rgba(250,225,200,0.42)'], [1, 'rgba(250,220,190,0)']], 256, 128,
           [[70, 64, 62], [128, 54, 78], [186, 64, 60], [104, 76, 66], [152, 76, 62]]);
@@ -723,8 +740,21 @@
           });
           var ridge = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.24, D + 0.95), roofMatF);
           ridge.position.set(0, H - 0.2 + H * 0.42, 0); hg.add(ridge);
-          // 窗格：正面 2 列 × 2 行小窗（亮/暗相间）+ 门
+          // 屋顶轮廓线（第8轮）：屋檐下沿一圈深色描边条 + 两坡前缘的深色封边线，远看屋顶不再与墙面糊成一色块
+          var trimMat = new THREE.MeshBasicMaterial({ color: 0x4a3423, fog: true });
+          var eave = new THREE.Mesh(new THREE.BoxGeometry(W + 0.34, 0.16, D + 0.34), trimMat);
+          eave.position.set(0, H - 0.28, 0); hg.add(eave);
+          [-1, 1].forEach(function (sd2) {
+            var edge = new THREE.Mesh(new THREE.BoxGeometry(slopeLen, 0.09, 0.09), trimMat);
+            edge.position.set(sd2 * (W / 4 + 0.12), H - 0.2 + H * 0.21, D / 2 + 0.47);
+            edge.rotation.z = -sd2 * slopeAng;
+            hg.add(edge);
+          });
+          // 窗格：正面 2 列 × 2 行小窗（亮/暗相间，带深色窗框描边）+ 门
           for (var wx = 0; wx < 2; wx++) for (var wy = 0; wy < 2; wy++) {
+            var frame = new THREE.Mesh(new THREE.PlaneGeometry(1.13, 1.33), trimMat);
+            frame.position.set(-W * 0.26 + wx * W * 0.52, 1.5 + wy * (H * 0.42), D / 2 + 0.02);
+            hg.add(frame);
             var win = new THREE.Mesh(new THREE.PlaneGeometry(0.95, 1.15), (wx + wy + hi2) % 3 === 0 ? winDark : winGlow);
             win.position.set(-W * 0.26 + wx * W * 0.52, 1.5 + wy * (H * 0.42), D / 2 + 0.03);
             hg.add(win);
@@ -1567,49 +1597,44 @@
         parent.add(ms);
         return ms;
       }
-      /* 手：掌面朝镜头的手背视角——掌 + 四指（两节 + 圆指尖，扇形张开）+ 对掌拇指（两节 + 圆尖）。
-         袖口只剩一圈短 cuff，前臂斜向画面下缘外退出，不再有朝镜头的端面。 */
+      /* 手（第8轮换策略：手套化，徒手逐指 mesh 全部下线）：橙色工装手套，与袖口同色系。
+         形态＝拇指独立 + 四指并拢的铲形掌：掌体一块、四指合并成铲形指板（只在板面刻 3 条指缝凹线
+         + 1 条指根横线，不逐指建模）；握工具时指板整片扣拢、只露握持段；捏叶时拇指与指板相对开合。
+         手套整体按画幅缩放（竖屏 0.58 / 横屏 0.8），单手宽 ≤ 画面宽 10%，且只占画面下角。 */
+      var vmGlove = mat(0xf06414, 0.78);            // 与袖口 vmSleeve 同一橙
+      var vmGloveDark = mat(0xb34a0c, 0.85);        // 指缝/指根凹线与腕口压线
       function makeHand(side) {
         var g = new THREE.Group();
-        var wrist = box(0.07, 0.03, 0.05, vmSkin, 0, 0, 0.045, g); wrist.castShadow = false;
-        var cuff = cyl(0.047, 0.05, 0.045, 10, mat(0xc2520e, 0.85), 0, -0.004, 0.085, g);
-        cuff.rotation.x = Math.PI / 2; cuff.castShadow = false;
-        tubeBetween(g, [side * -0.01, -0.01, 0.1], [side * -0.055, -0.11, 0.3], 0.052, 0.058, vmSleeve, 10);
-        var palm = box(0.078, 0.032, 0.105, vmSkin, 0, 0, -0.01, g);
-        palm.castShadow = false;
-        var fingers = [];
-        var flens = [0.052, 0.06, 0.056, 0.042];
-        for (var f = 0; f < 4; f++) {
-          var len = flens[f];
-          var prox = new THREE.Group(); prox.position.set(-0.0285 + f * 0.019, 0.002, -0.058); g.add(prox);
-          var pm = box(0.0165, 0.024, len * 0.55, vmSkin, 0, 0, -len * 0.27, prox); pm.castShadow = false;
-          var dist = new THREE.Group(); dist.position.set(0, 0, -len * 0.55); prox.add(dist);
-          var dm = box(0.015, 0.021, len * 0.45, vmSkin, 0, 0, -len * 0.2, dist); dm.castShadow = false;
-          var tip = new THREE.Mesh(new THREE.SphereGeometry(0.0105, 8, 6), vmSkin);
-          tip.position.set(0, 0, -len * 0.45); tip.castShadow = false; dist.add(tip);
-          prox.rotation.set(-0.5, (f - 1.5) * 0.13, 0); dist.rotation.x = -0.55;
-          fingers.push({ prox: prox, dist: dist, fan: (f - 1.5) * 0.13 });
-        }
-        var thumb = new THREE.Group(); thumb.position.set(-side * 0.04, 0, -0.018); g.add(thumb);
-        var tm = box(0.017, 0.024, 0.04, vmSkin, -side * 0.006, 0, -0.017, thumb); tm.castShadow = false;
-        var tdist = new THREE.Group(); tdist.position.set(0, 0, -0.038); thumb.add(tdist);
-        var tm2 = box(0.015, 0.021, 0.034, vmSkin, 0, 0, -0.014, tdist); tm2.castShadow = false;
-        var ttip = new THREE.Mesh(new THREE.SphereGeometry(0.01, 8, 6), vmSkin);
-        ttip.position.set(0, 0, -0.034); ttip.castShadow = false; tdist.add(ttip);
-        thumb.rotation.set(-0.35, side * 0.62, side * 0.25); tdist.rotation.x = -0.5;
-        g.userData.fingers = fingers; g.userData.thumb = thumb; g.userData.tdist = tdist; g.userData.side = side;
+        // 袖筒：斜向画面下外侧退出（轴线与视线夹角约 48°，无端面正对镜头）
+        tubeBetween(g, [side * -0.01, -0.01, 0.1], [side * -0.13, -0.19, 0.3], 0.052, 0.06, vmSleeve, 10);
+        var cuff = box(0.082, 0.04, 0.062, vmGloveDark, 0, 0, 0.055, g); cuff.castShadow = false; // 腕口压线环（盒形，不用圆柱端面）
+        var palm = box(0.08, 0.034, 0.098, vmGlove, 0, 0, -0.012, g); palm.castShadow = false;
+        // 四指并拢铲形指板：整片一块，前缘略收窄，绕指根铰链开合
+        var fingersBlock = new THREE.Group(); fingersBlock.position.set(0, 0.002, -0.06); g.add(fingersBlock);
+        var fb = box(0.074, 0.028, 0.078, vmGlove, 0, 0, -0.036, fingersBlock); fb.castShadow = false;
+        var fbTip = new THREE.Mesh(new THREE.SphereGeometry(0.037, 10, 8), vmGlove);
+        fbTip.position.set(0, 0, -0.074); fbTip.scale.set(1, 0.38, 0.55); fbTip.castShadow = false; fingersBlock.add(fbTip);
+        [-0.0185, 0, 0.0185].forEach(function (gx) { // 3 条指缝凹线（沿指长方向的暗细槽）
+          var groove = box(0.0045, 0.002, 0.066, vmGloveDark, gx, 0.015, -0.036, fingersBlock); groove.castShadow = false;
+        });
+        var rootLine = box(0.074, 0.002, 0.005, vmGloveDark, 0, 0.015, -0.004, fingersBlock); rootLine.castShadow = false; // 指根横线
+        // 拇指：独立一段 + 圆头，绕掌侧铰链与指板相对开合（捏叶时开合可辨）
+        var thumb = new THREE.Group(); thumb.position.set(-side * 0.041, -0.002, -0.02); g.add(thumb);
+        var tm = box(0.02, 0.027, 0.05, vmGlove, -side * 0.008, 0, -0.02, thumb); tm.castShadow = false;
+        var ttip = new THREE.Mesh(new THREE.SphereGeometry(0.0135, 8, 6), vmGlove);
+        ttip.position.set(-side * 0.012, 0, -0.048); ttip.scale.set(0.75, 0.9, 1); ttip.castShadow = false; thumb.add(ttip);
+        var tGroove = box(0.002, 0.02, 0.005, vmGloveDark, -side * 0.019, 0, -0.03, thumb); tGroove.castShadow = false;
+        thumb.rotation.set(-0.3, side * 0.55, side * 0.22);
+        fingersBlock.rotation.x = -0.18;
+        g.userData.fingersBlock = fingersBlock; g.userData.thumb = thumb; g.userData.side = side;
+        g.scale.setScalar(window.innerWidth < window.innerHeight ? 0.58 : 0.8); // 单手宽度封顶：掌宽 0.08m×缩放后，竖/横屏均 ≤10% 画幅宽
         return g;
       }
-      function setHandCurl(h, amt) { // amt 0=张开（手指扇开、指节微弯） 1=完全握拢/捏紧（指尖合拢、拇指内收对指）
-        if (!h || !h.userData.fingers) return;
-        h.userData.fingers.forEach(function (fg, fi) {
-          fg.prox.rotation.x = -0.5 - amt * (0.55 + fi * 0.07);
-          fg.prox.rotation.y = fg.fan * (1 - amt * 0.75);
-          fg.dist.rotation.x = -0.55 - amt * 0.75;
-        });
+      function setHandCurl(h, amt) { // amt 0=张开（指板平伸、拇指外张） 1=握拢/捏紧（指板整片扣下、拇指内收对向指板，捏合点清晰）
+        if (!h || !h.userData.fingersBlock) return;
+        h.userData.fingersBlock.rotation.x = -0.18 - amt * 0.95;
         var sd = h.userData.side;
-        h.userData.thumb.rotation.set(-0.35 - amt * 0.3, sd * (0.62 + amt * 0.35), sd * 0.25);
-        h.userData.tdist.rotation.x = -0.5 - amt * 0.6;
+        h.userData.thumb.rotation.set(-0.3 - amt * 0.35, sd * (0.55 - amt * 0.5), sd * (0.22 - amt * 0.1));
       }
       var handL = makeHand(-1); handL.position.set(-0.27, -0.33, -0.76); handL.rotation.set(-0.95, 0.3, 0.1); vm.add(handL);
       var handR = makeHand(1); handR.position.set(0.2, -0.29, -0.74); handR.rotation.set(-0.95, -0.3, -0.1); vm.add(handR);
@@ -1623,35 +1648,44 @@
       tubeBetween(vmRake, [0.42, -0.52, -0.42], [-0.24, -0.26, -1.08], 0.016, 0.019, woodGripMat, 9);
       box(0.46, 0.026, 0.05, steelMat, -0.26, -0.26, -1.1, vmRake).castShadow = false;
       for (var vt = 0; vt < 9; vt++) { var tooth = box(0.016, 0.12, 0.016, steelMat, -0.45 + vt * 0.05, -0.325, -1.1, vmRake); tooth.rotation.x = 0.15; tooth.castShadow = false; }
-      // 吹叶机：机身在右下（轴线朝前）、提手在上；长管两点拉直到左前方，锥形喇叭口张口朝前下方，口沿完整可见
+      /* ===== 第8轮 viewmodel 朝向硬规：任何圆柱/锥体部件轴线与视线夹角 >30°，端面不许正对镜头。
+         逐工具轴线账（夹角按部件两端点连线与 -Z 视线方向计算）：
+         耙柄 (0.42,-0.52,-0.42)→(-0.24,-0.26,-1.08)：约 47°；
+         吹叶机身 (0.44,-0.14,-0.48)→(0.20,-0.28,-0.80)：约 41°；主管 →(-0.02,-0.42,-1.08)：约 43°；
+         吹叶锥口 →(-0.14,-0.50,-1.26)：约 48°；吸叶手持段 (0.32,-0.14,-0.52)→(0.16,-0.30,-0.78)：约 47°；
+         吸叶软管各弧段 41°–55°；手套袖筒约 48°。全部 >30°，无端面正对镜头。 ===== */
+      // 吹叶机（第8轮改侧前方持握）：机身斜置画面右下、轴线斜向左前；锥形管身自主机斜出、
+      // 由粗到细完整可见，末端喇叭锥口朝画面前方偏下（兼偏左），整管无一段正对镜头
       var vmBlow = new THREE.Group(); vm.add(vmBlow); vmToolGroups.push(vmBlow);
-      var blowBodyVm = cyl(0.078, 0.086, 0.28, 12, mat(0x38618c, 0.5, 0.3), 0.28, -0.25, -0.62, vmBlow);
-      blowBodyVm.rotation.x = Math.PI / 2; blowBodyVm.castShadow = false;
-      var blowCap = new THREE.Mesh(new THREE.SphereGeometry(0.078, 12, 10), mat(0x2e4f6e, 0.5, 0.3));
-      blowCap.position.set(0.28, -0.25, -0.76); blowCap.scale.set(1, 1, 0.6); vmBlow.add(blowCap);
-      box(0.045, 0.07, 0.16, mat(0x22201e, 0.6), 0.28, -0.145, -0.62, vmBlow).castShadow = false;
-      tubeBetween(vmBlow, [0.25, -0.29, -0.74], [0.1, -0.39, -1.06], 0.032, 0.04, mat(0x2b2f36, 0.5, 0.3), 10);
-      tubeBetween(vmBlow, [0.1, -0.39, -1.06], [0.05, -0.44, -1.24], 0.078, 0.04, mat(0x22201e, 0.6), 12);
-      // 吸叶机：波纹软管从右上入画、走弧线垂向地面，扁管口在弧线末端朝下前方，管口与橙色环口完整可见
+      tubeBetween(vmBlow, [0.44, -0.14, -0.48], [0.20, -0.28, -0.80], 0.075, 0.085, mat(0x38618c, 0.5, 0.3), 12); // 机身：斜置圆柱
+      var blowCap = new THREE.Mesh(new THREE.SphereGeometry(0.082, 12, 10), mat(0x2e4f6e, 0.5, 0.3));
+      blowCap.position.set(0.455, -0.132, -0.465); blowCap.scale.set(1, 1, 0.7); vmBlow.add(blowCap); // 机身后端盖（画面右缘侧）
+      box(0.05, 0.075, 0.15, mat(0x22201e, 0.6), 0.335, -0.125, -0.63, vmBlow).castShadow = false; // 提手（机身上方）
+      tubeBetween(vmBlow, [0.20, -0.28, -0.80], [-0.02, -0.42, -1.08], 0.028, 0.04, mat(0x2b2f36, 0.5, 0.3), 10); // 主管：由粗到细
+      tubeBetween(vmBlow, [-0.02, -0.42, -1.08], [-0.14, -0.50, -1.26], 0.072, 0.034, mat(0x22201e, 0.6), 12); // 喇叭锥口：远端张口
+      // 吸叶机（第8轮改两段式）：①手持段——短硬管自右上斜握入画（轴线约 47°），右手套握在其上；
+      // ②软管——自手持段下口垂下成弧线触地（波纹环可辨）；③地面硬管口——扁口盒体贴地、朝前偏左约 32°，橙环口在下缘
       var vmVac = new THREE.Group(); vm.add(vmVac); vmToolGroups.push(vmVac);
+      tubeBetween(vmVac, [0.32, -0.14, -0.52], [0.16, -0.30, -0.78], 0.042, 0.048, mat(0x2b2f36, 0.55), 10); // 手持段硬管
+      tubeBetween(vmVac, [0.335, -0.125, -0.50], [0.315, -0.155, -0.545], 0.052, 0.052, mat(0xe8873a, 0.6), 10); // 手持段上口橙环
       var hoseCurve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(0.37, -0.12, -0.42), new THREE.Vector3(0.24, -0.28, -0.62),
-        new THREE.Vector3(0.08, -0.42, -0.82), new THREE.Vector3(-0.02, -0.49, -1.0)
+        new THREE.Vector3(0.16, -0.30, -0.78), new THREE.Vector3(0.02, -0.44, -0.92),
+        new THREE.Vector3(-0.10, -0.52, -1.02), new THREE.Vector3(-0.16, -0.565, -1.10)
       ]);
-      var hoseMesh = new THREE.Mesh(new THREE.TubeGeometry(hoseCurve, 20, 0.04, 8), mat(0x2b2f36, 0.6));
+      var hoseMesh = new THREE.Mesh(new THREE.TubeGeometry(hoseCurve, 20, 0.038, 8), mat(0x2b2f36, 0.6));
       hoseMesh.castShadow = false;
       vmVac.add(hoseMesh);
       for (var hr = 0.1; hr < 0.96; hr += 0.1) {
         var hp = hoseCurve.getPoint(hr), ht = hoseCurve.getTangent(hr);
-        var ring = new THREE.Mesh(new THREE.TorusGeometry(0.043, 0.0075, 6, 14), mat(0x3d434c, 0.55));
+        var ring = new THREE.Mesh(new THREE.TorusGeometry(0.041, 0.007, 6, 14), mat(0x3d434c, 0.55));
         ring.position.copy(hp); ring.castShadow = false;
         ring.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), ht);
         vmVac.add(ring);
       }
-      var vmVacNoz = box(0.19, 0.07, 0.26, mat(0x22201e, 0.55), -0.02, -0.51, -1.03, vmVac);
-      vmVacNoz.rotation.x = 0.5; vmVacNoz.castShadow = false;
-      var vacLip = box(0.2, 0.026, 0.27, mat(0xe8873a, 0.6), -0.02, -0.478, -1.03, vmVac);
-      vacLip.rotation.x = 0.5; vacLip.castShadow = false;
+      var vmVacNoz = box(0.2, 0.055, 0.27, mat(0x22201e, 0.55), -0.185, -0.585, -1.14, vmVac);
+      vmVacNoz.rotation.set(0.12, 0.55, 0); vmVacNoz.castShadow = false; // 地面硬管口：贴地、朝前偏左
+      var vacLip = box(0.21, 0.02, 0.28, mat(0xe8873a, 0.6), -0.185, -0.56, -1.14, vmVac);
+      vacLip.rotation.set(0.12, 0.55, 0); vacLip.castShadow = false;
       // 空手视图：只有双手（handL/handR 本身）
       var vmEmpty = new THREE.Group(); vm.add(vmEmpty); vmToolGroups.push(vmEmpty);
       // 被捏住的叶子：捏住后随右手抬起、收回，拍末才消失进计数（不许点中即消失）
@@ -1661,7 +1695,7 @@
       vm.add(heldLeafMesh);
       // 吸叶机管口吸入漩涡：小叶粒绕管口旋转的可见漩涡（开启吸叶时显示）
       var vortexMesh = new THREE.Mesh(new THREE.TorusGeometry(0.13, 0.035, 8, 20), new THREE.MeshBasicMaterial({ color: 0xffe9a0, transparent: true, opacity: 0.0 }));
-      vortexMesh.position.set(-0.02, -0.53, -1.14); vm.add(vortexMesh);
+      vortexMesh.position.set(-0.21, -0.60, -1.24); vm.add(vortexMesh);
       vmToolGroups.forEach(function (g, i) { g.visible = i === 0; });
       // 呈现保险：vm 全部部件关阴影投射、关视锥剔除（挂在镜头上的小部件包围球易被误剔），且不被场景几何误挡
       vm.traverse(function (o) { if (o.isMesh) { o.frustumCulled = false; o.castShadow = false; o.receiveShadow = false; } });
@@ -1772,6 +1806,7 @@
       var blowMoved = 0, vacMoved = 0; // 探针计数：被吹起的叶簇数 / 被吸入管口的叶簇数（演示与正常游玩都累计）
       var rakeMoved = 0, handPickedTotal = 0; // 探针计数：耙子聚拢成堆的叶簇数 / 手捡累计捡起张数（倒桶不回退，演示计数行读它）
       var demoVacTarget = null, demoVacIdle = 0, demoVacLast = -1; // 吸叶演示巡游：当前目标堆 / 连续无新入账计时 / 上次入账数
+      var demoVacDump = false; // 吸叶演示倒桶行程：容量满 70 堆后自动去倒桶、倒空再返回继续（与正常游玩同一容量状态）
       var demoHandTrip = 'pick'; // 手捡演示状态：pick 捡取 / tobin 去倒桶 / back 倒完返回叶堆
       function isHandFull() { return handBag === HAND_CAP; } // “手满”唯一判定：提示、倒桶按钮、手持条满格共用这一个状态变量
       var demoSnap = null; // 演示开始时的账目快照（清理量/分区/金币），循环重置时精确回滚，防账目漂移
@@ -2052,8 +2087,7 @@
       }
       function finishDump() {
         var vacN = bagCount, handN = handBag;
-        clearedUnits += vacN * PER_INST;                            // 吸叶机仍在倒桶时结算；手捡已在每捡一张时逐张入账（updatePick），此处只结金币、不重复扣账
-        REGION_NAMES.forEach(function (r) { regionUnits[r] += bagRegions[r] * PER_INST; });
+        // 账目同源（第8轮）：吸叶与手捡都已在入账动作完成时逐片进总账（吸入完成 / 每捡一张），倒桶此处只结金币 + 腾空容量/手持，绝不重复扣剩余片数
         coins += vacN + handN;
         bagCount = 0; bagRegions = { lawn: 0, path: 0, porch: 0 };
         handBag = 0; handRegions = { lawn: 0, path: 0, porch: 0 };
@@ -2244,12 +2278,12 @@
             if (V.state !== 0 && V.state !== 1 && V.state !== 6) continue;
             var vx2 = V.x - cx2, vz2 = V.z - cz2, vd = Math.hypot(vx2, vz2);
             if (V.onObj) {
-              if (vd < 4.6 && V.state !== 6) { V.state = 3; V.suckT = 0; V.suckClear = true; if (DEMO) V.demoCounted = true; V.sx = V.x; V.sy = V.y; V.sz = V.z; suckInFlight++; }
+              if (vd < 4.6 && V.state !== 6) { V.state = 3; V.suckT = 0; V.suckClear = true; V.demoCounted = !!DEMO; V.sx = V.x; V.sy = V.y; V.sz = V.z; suckInFlight++; }
               continue;
             }
-            if (!DEMO && bagCount + suckInFlight >= BAG_CAP) { if (V.state === 6) V.state = 0; continue; }
-            if (vd <= CAL.vacIntakeDist) {           // 入管距离 1.15m 内：沿弧线螺旋吸入；演示模式下吸入即入账（扣剩余、抬清理率，与正常游玩同账），并标记待循环回滚
-              V.state = 3; V.suckT = 0; V.suckClear = !!DEMO; if (DEMO) V.demoCounted = true; V.sx = V.x; V.sy = V.y; V.sz = V.z; suckInFlight++;
+            if (bagCount + suckInFlight >= BAG_CAP) { if (V.state === 6) V.state = 0; continue; } // 满仓同源：演示与正常游玩共用同一容量闸（bagCount+suckInFlight>=BAG_CAP），未满不许拦、满了不许再吸
+            if (vd <= CAL.vacIntakeDist) {           // 入管距离 1.15m 内：沿弧线螺旋吸入；入账在吸入完成时统一走容量路径（演示同规，见 updateLeaves state 3）
+              V.state = 3; V.suckT = 0; V.suckClear = false; V.demoCounted = !!DEMO; V.sx = V.x; V.sy = V.y; V.sz = V.z; suckInFlight++;
             } else if (vd <= CAL.vacCrawlStart) {     // 起爬距离 3.4m 内：先贴地爬向管口，远慢近快
               if (V.state !== 6) V.state = 6;
             } else if (V.state === 6) V.state = 0;
@@ -2358,9 +2392,15 @@
             L.x += Math.cos(spA) * spR; L.z += Math.sin(spA) * spR;
             L.rx += dt * 14; L.ry += dt * 10;
             if (t >= 1) {
-              suckInFlight--; vacMoved++; L.suckShrink = 1;
-              if (L.suckClear) clearLeaf(L);
-              else { L.state = 4; bagCount++; bagRegions[L.region]++; }
+              suckInFlight--; L.suckShrink = 1;
+              var piecesIn = (L.sheets != null ? L.sheets : PER_INST); // 计数同源：按簇吸入按实际片数入账（1 簇 = PER_INST 片），vacMoved 单位恒为“片”
+              vacMoved += piecesIn;
+              if (L.suckClear) clearLeaf(L); // 物件叶直接清（clearLeaf 同样按 PER_INST 片入总账，与 vacMoved 同步同量）
+              else { // 地面叶走容量：吸入完成即入总账（剩余片数同步减少、清理率同步抬升，与“已吸入 X 片”严丝合缝）+ 容量 +1 堆；倒桶只结金币与腾容量，不再二次入账
+                L.state = 4; bagCount++; bagRegions[L.region]++;
+                clearedUnits += piecesIn; regionUnits[L.region] += piecesIn;
+                if (clearedUnits >= totalLeaves - 0.5 && revealT < 0 && gameState === 'play') startReveal();
+              }
             }
           } else if (L.state === 6) { // 贴地爬向吸管口，越近越快；停吸即落回散叶
             if (!toolActiveNow() || tool !== 2) { L.state = 0; }
@@ -2535,10 +2575,11 @@
         else { bagCount = 0; bagRegions = { lawn: 0, path: 0, porch: 0 }; suckInFlight = 0; }
         updateHUD(true);
       }
-      function resetDemoVacuumCycle() { // 演示吸叶循环重置：被吸入计数的叶子恢复回叶堆，账目精确回滚到演示初值快照，循环之间零漂移
+      function resetDemoVacuumCycle() { // 演示吸叶循环重置：被吸入计数的叶子（入袋 state 4 / 物件直清 state 5）恢复回叶堆，账目精确回滚到演示初值快照，循环之间零漂移
+        bagCount = 0; bagRegions = { lawn: 0, path: 0, porch: 0 }; suckInFlight = 0;
         for (var i = 0; i < leaves.length; i++) {
           var L = leaves[i];
-          if (!L.demoCounted || L.state !== 5) continue;
+          if (!L.demoCounted || (L.state !== 5 && L.state !== 4)) continue;
           var a = rnd(0, Math.PI * 2), rr = Math.sqrt(Math.random()) * 1.7;
           L.x = DEMO_PILE.x + Math.cos(a) * rr; L.z = DEMO_PILE.z + Math.sin(a) * rr;
           L.y = groundY(L.x, L.z) + 0.05 + Math.random() * 0.25; L.baseY = L.y;
@@ -2644,7 +2685,17 @@
         /* 第6轮修：旧版人站在原地、叶堆中心离管口 4.25m，超出 3.4m 起爬距离的叶永远吸不到，
            堆内剩余又 >18 簇触发不了整轮重置——入账数秒后必然冻结。本轮改自动巡游：
            目标堆吸净、或连续 1.5 秒无新入账，就自动移向下一堆；管口 1.3m 内久吸不进的叶强制入管，
-           管口正前方不许残留成环叶堆（剩下的散叶会被巡游带离视线并在下一轮被吸或平铺）。 */
+           管口正前方不许残留成环叶堆（剩下的散叶会被巡游带离视线并在下一轮被吸或平铺）。
+           第8轮补：演示同样走容量——吸入填 bagCount，满 70 堆（只读容量状态本身判定）自动走真倒桶
+           流程去垃圾桶倒空、再返回叶堆继续，账目全程连续（入账在吸入完成时已进总账，倒桶只结金币）。 */
+        if (demoVacDump || bagCount >= BAG_CAP) {
+          demoVacDump = true;
+          if (bagCount === 0 && suckInFlight === 0 && dumping < 0 && !pendingDump) {
+            demoVacDump = false; demoVacIdle = 0;
+            navTarget = { x: 0, z: 8.6, work: false }; autoWork = false; workCenter = null; // 倒空后返回演示位，下一帧恢复巡游
+          } else if (bagCount > 0 && dumping < 0 && !pendingDump) tryDump(); // tryDump 会覆盖巡游 navTarget 并置 pendingDump，后续帧不再重复触发
+          return;
+        }
         if (vacMoved !== demoVacLast) { demoVacLast = vacMoved; demoVacIdle = 0; } else demoVacIdle += dt;
         var p = player.position;
         var tremain = 0, ti;
@@ -2654,14 +2705,14 @@
             if (!TL.onObj && (TL.state === 0 || TL.state === 1 || TL.state === 6) && Math.hypot(TL.x - demoVacTarget.x, TL.z - demoVacTarget.z) < 2.2) tremain++;
           }
         }
-        if (demoVacIdle > 1.0 && demoVacTarget) { // 久吸不进：管口附近的叶直接走完入管流程（末 0.2s 缩入管口消失）
+        if (demoVacIdle > 1.0 && demoVacTarget && bagCount + suckInFlight < BAG_CAP) { // 久吸不进：管口附近的叶直接走完入管流程（末 0.2s 缩入管口消失）；同样走容量入账，不绕过 bagCount
           var nfx = -Math.sin(heading), nfz = -Math.cos(heading);
           var nx2 = p.x + nfx * 0.95, nz2 = p.z + nfz * 0.95;
           for (ti = 0; ti < leaves.length; ti++) {
             var FL = leaves[ti];
             if (FL.onObj || (FL.state !== 0 && FL.state !== 1 && FL.state !== 6)) continue;
             if (Math.hypot(FL.x - nx2, FL.z - nz2) <= 1.3) {
-              FL.state = 3; FL.suckT = 0; FL.suckClear = true; FL.demoCounted = true;
+              FL.state = 3; FL.suckT = 0; FL.suckClear = false; FL.demoCounted = true;
               FL.sx = FL.x; FL.sy = FL.y; FL.sz = FL.z; suckInFlight++;
             }
           }
@@ -2676,6 +2727,7 @@
             if (dd2 > 1.6 && dd2 < bestD) { bestD = dd2; bestL = NL2; }
           }
           if (bestL) { demoVacTarget = { x: bestL.x, z: bestL.z }; DEMO_PILE = demoVacTarget; demoVacIdle = 0; }
+          else if (tremain === 0 && suckInFlight === 0 && bagCount > 0) { demoVacDump = true; } // 叶堆吸净但仓里有货：先走倒桶行程，倒空后下一轮再重置循环
           else if (tremain === 0 && suckInFlight === 0) { resetDemoVacuumCycle(); demoVacTarget = { x: DEMO_PILE.x, z: DEMO_PILE.z }; demoVacIdle = 0; }
         }
         if (demoVacTarget) {
@@ -2769,10 +2821,11 @@
       /* ---------------- 镜头：第一人称（眼高 1.6m，行走轻微起伏） ---------------- */
       var camBobY = 0;
       /* 自检机位静止摆位（?shot=tool-*）：每帧覆盖成同一姿势，截图时工具形态稳定不漂。
-         预期画面——tool-rake：木柄自右下缘斜入画面、双手握柄、耙头横杆与 9 齿在画面下中完整可见；
-         tool-blow：右下蓝机身 + 提手，长管斜向左前、末端锥形喇叭口张口朝前下；
-         tool-vacuum：软管自右上走弧线垂向地面、波纹环可辨、末端扁管口与橙环口朝下前方；
-         tool-hand：右手在右下掌面朝镜头、四指与拇指可辨且指尖捏合夹着一片橙叶，左手在左下张开。 */
+         预期画面——tool-rake：木柄自右下缘斜入画面、双手套握柄（只露握持段）、耙头横杆与 9 齿在画面下中完整可见；
+         tool-blow：机身侧前方斜置、锥形管身由粗到细完整可见、喇叭口朝画面前方偏下偏左，双手套分扣提手/托管；
+         tool-vacuum：手持段硬管斜握在右手套中、软管自其下口垂下成弧线触地、波纹环可辨、地面硬管口贴地朝前偏左、橙环口在下缘；
+         tool-hand：右手套在右下、拇指与铲形指板捏合夹着一片橙叶（开合关系可辨），左手套在左下指板张开。
+         四机位通用：手套均为橙色工装手套（拇指独立+四指并拢铲形掌、指缝凹线），单手宽 ≤10% 画幅、只占下角不挡中心。 */
       function applyToolShotPose() {
         vmRake.position.set(0, 0, 0); vmBlow.position.set(0, 0, 0); vmVac.position.set(0, 0, 0);
         if (TOOLSHOT === 'tool-rake') {
@@ -2780,20 +2833,20 @@
           handL.position.set(0.0, -0.35, -0.95); handL.rotation.set(-0.95, 0.25, -0.3);
           setHandCurl(handR, 0.8); setHandCurl(handL, 0.8);
         } else if (TOOLSHOT === 'tool-blow') {
-          handR.position.set(0.28, -0.13, -0.62); handR.rotation.set(-0.7, -0.2, -0.1);
-          handL.position.set(0.16, -0.38, -0.9); handL.rotation.set(-1.05, 0.2, 0.15);
-          setHandCurl(handR, 0.7); setHandCurl(handL, 0.65);
+          handR.position.set(0.335, -0.10, -0.63); handR.rotation.set(-0.7, -0.2, -0.1); // 右手套扣机身提手，只露握持段
+          handL.position.set(0.07, -0.36, -0.94); handL.rotation.set(-1.05, 0.2, 0.15);   // 左手套托主管中段
+          setHandCurl(handR, 0.85); setHandCurl(handL, 0.8);
         } else if (TOOLSHOT === 'tool-vacuum') {
-          handR.position.set(0.13, -0.33, -0.74); handR.rotation.set(-0.95, -0.25, -0.1);
+          handR.position.set(0.225, -0.235, -0.66); handR.rotation.set(-0.9, -0.3, -0.35); // 右手套斜握手持段硬管
           handL.position.set(-0.27, -0.34, -0.72); handL.rotation.set(-0.85, 0.3, 0.12);
-          setHandCurl(handR, 0.8); setHandCurl(handL, 0.25);
+          setHandCurl(handR, 0.9); setHandCurl(handL, 0.15);
           vortexMesh.material.opacity = 0.6; vortexMesh.rotation.z = 0.8;
         } else if (TOOLSHOT === 'tool-hand') {
           handR.position.copy(HANDR_BASE); handR.rotation.copy(HANDR_BASE_ROT);
           handL.position.copy(HANDL_BASE); handL.rotation.copy(HANDL_BASE_ROT);
-          setHandCurl(handR, 0.92); setHandCurl(handL, 0.12); // 右手捏合：指尖合拢、拇指对指
-          heldLeafMesh.visible = true; // 指尖夹着的叶子
-          heldLeafMesh.position.set(0.14, -0.38, -0.88); heldLeafMesh.rotation.set(-1.15, 0.25, 0.4);
+          setHandCurl(handR, 0.92); setHandCurl(handL, 0.1); // 右手套捏合：拇指内收对向铲形指板、指板扣下，夹住叶子——开合关系可辨
+          heldLeafMesh.visible = true; // 指板与拇指之间夹着的叶子
+          heldLeafMesh.position.set(0.155, -0.375, -0.87); heldLeafMesh.rotation.set(-1.15, 0.25, 0.4);
         }
       }
       function updateCamera(dt, moving, tNow) {
@@ -2843,17 +2896,17 @@
         } else if (tool === 1) {
           vmBlow.position.x = active ? Math.sin(tNow * 41) * 0.005 : 0;
           vmBlow.position.y = active ? Math.cos(tNow * 37) * 0.004 : 0;
-          handR.position.set(0.28, -0.13, -0.62); handR.rotation.set(-0.7, -0.2, -0.1); // 右手扣机身上提手
-          handL.position.set(0.16, -0.38, -0.9); handL.rotation.set(-1.05, 0.2, 0.15);    // 左手托住管身
-          setHandCurl(handR, 0.7); setHandCurl(handL, 0.65);
+          handR.position.set(0.335, -0.10, -0.63); handR.rotation.set(-0.7, -0.2, -0.1); // 右手套扣机身提手，只露握持段
+          handL.position.set(0.07, -0.36, -0.94); handL.rotation.set(-1.05, 0.2, 0.15);    // 左手套托主管中段
+          setHandCurl(handR, 0.85); setHandCurl(handL, 0.8);
         } else if (tool === 2) {
           vmVac.position.y = active ? Math.sin(tNow * 23) * 0.004 : 0;
           vortexMesh.material.opacity = active ? 0.55 + Math.sin(tNow * 18) * 0.2 : Math.max(0, vortexMesh.material.opacity - 0.08); // 管口漩涡环：吸叶时亮起旋转
           vortexMesh.rotation.z = tNow * 7;
           vortexMesh.scale.setScalar(1 + Math.sin(tNow * 11) * 0.12);
-          handR.position.set(0.13, -0.33, -0.74); handR.rotation.set(-0.95, -0.25, -0.1); // 右手握软管弧线中段
-          handL.position.set(-0.27, -0.34, -0.72); handL.rotation.set(-0.85, 0.3, 0.12);   // 左手在左下空垂
-          setHandCurl(handR, 0.8); setHandCurl(handL, 0.25);
+          handR.position.set(0.225, -0.235, -0.66); handR.rotation.set(-0.9, -0.3, -0.35); // 右手套斜握手持段硬管，只露握持段
+          handL.position.set(-0.27, -0.34, -0.72); handL.rotation.set(-0.85, 0.3, 0.12);   // 左手套在左下空垂、指板张开
+          setHandCurl(handR, 0.9); setHandCurl(handL, 0.15);
         } else {
           handL.position.copy(HANDL_BASE); handL.rotation.copy(HANDL_BASE_ROT); setHandCurl(handL, 0.15);
           if (pickAnimT >= 0) { // 伸手捏叶（0.6s 一拍）：右手前伸下探，指尖在 0.25s 捏合抓住叶子、带着抬起再收回
